@@ -35,6 +35,10 @@ interface RecipeDao {
     @Query("SELECT * FROM recipes ORDER BY id ASC")
     suspend fun getAllRecipesWithDetails(): List<RecipeWithDetails>
 
+    @Transaction
+    @Query("SELECT * FROM recipes WHERE id = :recipeId LIMIT 1")
+    suspend fun getRecipeWithDetails(recipeId: Long): RecipeWithDetails?
+
     @Query("SELECT EXISTS(SELECT 1 FROM recipes WHERE title = :title COLLATE NOCASE AND ((sourceUrl = :sourceUrl) OR (sourceUrl IS NULL AND :sourceUrl IS NULL)))")
     suspend fun recipeExists(title: String, sourceUrl: String?): Boolean
 
