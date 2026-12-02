@@ -496,3 +496,46 @@ Die Versionsstände der Gradle-/Android-Plugins und Bibliotheken müssen beim er
 - Ursache gezielt behoben: `CustomerLicenseInfo` in `LicenseVerifier.kt` ist jetzt öffentlich sichtbar. Lizenzfelder, Signaturprüfung, Ablaufprüfung, Admin-Key-Prüfung und Build-Konfiguration wurden nicht verändert.
 - Fix-Commit auf `development`: `c008fbc7ccbad2e44b59143dc153e1c754d65276`.
 - **Noch nicht verifiziert:** Neuer Android-CI-Build und Gerätetest stehen aus. Jahreslizenz, Lifetime, Ablaufverhalten und unveränderter Admin-Zugang anschließend testen.
+
+
+## Nearby-Rezeptteilen zwischen Android-Geräten – erster technischer Stand (2026-12-02)
+
+### Vereinbartes Ziel
+- Rezepte sollen direkt von einem Android-Handy auf ein nahegelegenes anderes Handy übertragen werden – ohne Cloudkonto und ohne manuelles Exportieren/Importieren.
+- Gewünschter Ablauf: Absender öffnet ein Rezept und tippt auf „Teilen“; das Empfängergerät wird in der Nähe gefunden und zeigt eine eingehende Anfrage mit Rezept-/Absenderhinweis; Empfänger stimmt ausdrücklich zu; anschließend wird das vollständige Rezept in die lokale Topf-Secret-Datenbank übernommen.
+- Die Übertragung soll alle Rezeptdaten erhalten: Titel, Beschreibung, Kategorie, Portionen, Vorbereitungs-/Kochzeit, Notizen, Nährwerte, Zutaten inklusive Mengen und Nährwert-Metadaten, Zubereitungsschritte sowie Rezeptbild und vorhandenen Bildquellenbeleg.
+- Bestehende Rezepte dürfen nicht ungefragt überschrieben werden. Duplikate sollen übersprungen bzw. dem Nutzer nachvollziehbar angezeigt werden.
+- Transportentscheidung: Google Nearby Connections SDK für die lokale Geräteerkennung und Peer-to-Peer-Verbindung. Die SDK übernimmt die Auswahl geeigneter Nahbereichs-Transportwege (z. B. Bluetooth/BLE/WLAN); es ist kein eigener Cloud-Transferdienst vorgesehen.
+- Für eine Verbindung muss die Nutzeroberfläche die Verbindungsanfrage ausdrücklich annehmen oder ablehnen. Der Authentifizierungscode soll vor dem Verbindungsaufbau auf beiden Geräten sichtbar verglichen werden.
+
+### Bereits auf development committed – noch nicht buildverifiziert
+- Neue Transportklasse: `app/src/main/java/de/topfsecret/app/sharing/NearbyRecipeSharing.kt`.
+- Die Klasse kapselt Nearby Connections für die Strategie `P2P_POINT_TO_POINT` und stellt Funktionen für Sichtbarkeit/Advertising, Gerätesuche/Discovery, Verbindungsanfrage, Annahme/Ablehnung, Byte-Payload-Versand, Empfang, Fortschrittsmeldungen und Abbruch bereit.
+- Eingehende Verbindungen werden in der Transportklasse ausdrücklich nicht automatisch angenommen. Die UI muss den Gerätenamen und Authentifizierungscode anzeigen und nach Nutzerzustimmung `acceptConnection()` oder `rejectConnection()` aufrufen.
+- Rezeptpakete werden aktuell als undurchsichtige Byte-Payload transportiert; die maximale Paketgröße der ersten Implementierung ist 20 MiB. Validierung, Vorschau und Datenbankimport sind noch nicht mit dieser Transportklasse verbunden.
+- Abhängigkeit `com.google.android.gms:play-services-nearby:19.5.1` in `app/build.gradle.kts` ergänzt.
+- Nahbereichs-Berechtigungen in `app/src/main/AndroidManifest.xml` ergänzt (Bluetooth/WLAN/Standort für ältere Android-Versionen sowie Bluetooth- und Nearby-Wi-Fi-Berechtigungen für neuere Versionen). Die zur jeweiligen Android-Version passenden Laufzeitberechtigungen müssen vor Discovery/Advertising noch in der UI angefordert und getestet werden.
+- GitHub Actions Workflow `.github/workflows/android-ci.yml` so angepasst, dass Pushes auf `development` ebenfalls einen CI-Lauf auslösen sollen.
+
+### Noch nicht implementiert
+1. UI für „Rezept teilen“ und „Rezept empfangen“ sowie Geräteerkennung und Geräteauswahl.
+2. Laufzeitberechtigungen mit Android-Versionsabstufung und verständlicher Erklärung; Discovery/Advertising nur während einer aktiven Teilen-/Empfangen-Sitzung und danach zuverlässig stoppen.
+3. Authentifizierungscode auf beiden Geräten und ausdrückliche Bestätigung vor Verbindung/Übertragung.
+4. Einzelrezept-Paketformat (z. B. ZIP mit einem Rezept, Bild und Quellenbeleg). Das bestehende Backupformat und dessen sichere Importlogik sollen soweit möglich wiederverwendet werden; nicht das komplette Kochbuch übertragen.
+5. Validierung des empfangenen Pakets, Größen-/Pfadschutz, Vorschau und ausdrückliche Importbestätigung.
+6. Import in Room über die bestehende transaktionale DAO-Funktion; lokale Bilddateien sicher im App-internen Rezeptbildordner ablegen und bei Fehlern aufräumen.
+7. Duplikaterkennung und verständliche Erfolg-/Fehler-/Fortschrittsanzeigen.
+8. Unit-Tests für Paketformat, Validierung und Duplikate sowie CI- und Gerätetests mit zwei Android-Geräten.
+
+### Commits dieser ersten technischen Etappe
+- `0973e07e3d9c7a8b79f7cc61e9642b8707e67305` – Nearby-Connections-Transportklasse ergänzt.
+- `8a968b87978b85649618460a68fff76d4c79689c` – Nearby-Connections-Abhängigkeit ergänzt.
+- `b50b12f71a9f1d09f9203aacf75193b0f03deaa6` – Android-Berechtigungen ergänzt.
+- `9e6e4c650d6307d9fbeadc8613e269ee9eacf6bb` – CI-Workflow für Pushes auf development angepasst.
+
+### Verifikationsstatus und Hinweise
+- Zum Zeitpunkt dieses Handoffs wurde noch kein CI-Lauf für die neuen Commits bestätigt. Es gibt daher **keine Build- oder Gerätetest-Freigabe** für Nearby-Rezeptteilen.
+- Die Transportklasse ist ein erster Infrastrukturbaustein, keine fertige Endnutzerfunktion. Vor der Integration sind SDK-API-/Kotlin-Kompilierbarkeit, Versionsberechtigungen, Verbindungslebenszyklus und Fehlerfälle im CI-Build zu prüfen.
+- Nearby Connections setzt Google Play-Dienste auf den Geräten voraus. Falls Geräte ohne Google Play-Dienste unterstützt werden müssen, ist später eine alternative lokale Transportlösung zu evaluieren.
+- Keine privaten Rezepte, Bilder, Backups oder persönlichen Daten ins Repository committen.
+- Alle weiteren Änderungen ausschließlich auf `development`; `main` bleibt unangetastet.
