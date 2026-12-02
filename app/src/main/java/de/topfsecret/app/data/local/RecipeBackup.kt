@@ -15,8 +15,16 @@ object RecipeBackup {
     private const val MANIFEST = "recipes.json"
     private const val MAX_BACKUP_BYTES = 100L * 1024L * 1024L
 
-    suspend fun export(context: Context, destination: Uri, dao: RecipeDao): Int {
-        val recipes = dao.getAllRecipesWithDetails()
+    suspend fun export(context: Context, destination: Uri, dao: RecipeDao): Int =
+        exportDetails(context, destination, dao.getAllRecipesWithDetails())
+
+    suspend fun exportRecipe(context: Context, destination: Uri, dao: RecipeDao, recipeId: Long): Int {
+        val recipe = dao.getRecipeWithDetails(recipeId)
+            ?: throw IllegalArgumentException("Das ausgewählte Rezept wurde nicht gefunden.")
+        return exportDetails(context, destination, listOf(recipe))
+    }
+
+    private suspend fun exportDetails(context: Context, destination: Uri, recipes: List<RecipeWithDetails>): Int {
         val manifest = JSONObject().put("format", "topf-secret-backup").put("version", 1)
         val items = JSONArray()
         val imageEntries = linkedMapOf<String, ByteArray>()
