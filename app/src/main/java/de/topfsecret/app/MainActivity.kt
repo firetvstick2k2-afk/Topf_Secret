@@ -395,6 +395,7 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                         } else {
                             RecipeDetailScreen(
                                 recipe = selected,
+                                onShare = { selectedTab = 7 },
                                 onBack = { selectedRecipeId = 0L },
                                 onEdit = { editingRecipeId = selected.recipe.id },
                                 onFavorite = {
@@ -433,6 +434,7 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                     }
                 )
                 6 -> RecipeBackupScreen(context, recipeDao, onBack = { selectedTab = 0 })
+                7 -> NearbyRecipeShareScreen(context, recipeDao, selectedRecipeId, onBack = { selectedTab = 1 })
                 else -> AcknowledgementsScreen()
             }
         }
@@ -1619,7 +1621,7 @@ private fun RecipeEditorScreen(recipe: RecipeWithDetails?, productCatalog: Local
 }
 
 @Composable
-private fun RecipeDetailScreen(recipe: RecipeWithDetails, onBack: () -> Unit, onEdit: () -> Unit, onFavorite: () -> Unit, onDelete: () -> Unit) {
+private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, onBack: () -> Unit, onEdit: () -> Unit, onFavorite: () -> Unit, onDelete: () -> Unit) {
     var confirmDelete by rememberSaveable(recipe.recipe.id) { mutableStateOf(false) }
     var showNutritionDetails by rememberSaveable(recipe.recipe.id) { mutableStateOf(false) }
     val savedNutrition = remember(recipe.ingredients, recipe.recipe.servings) {
@@ -1765,7 +1767,9 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onBack: () -> Unit, on
             }
     
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(18.dp))
+        OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) { Text("Rezept mit einem Handy in der Nähe teilen") }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onEdit) { Text("Bearbeiten") }
             TextButton(onClick = onFavorite) { Text(if (recipe.recipe.isFavorite) "♥ Favorit" else "♡ Favorit", color = Copper) }
