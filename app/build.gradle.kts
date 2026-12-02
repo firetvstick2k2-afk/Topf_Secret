@@ -81,6 +81,7 @@ dependencies {
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     kapt("androidx.room:room-compiler:$roomVersion")
+    kapt("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
 
     testImplementation("junit:junit:4.13.2")
 }
