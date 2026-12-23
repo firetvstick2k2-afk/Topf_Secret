@@ -33,6 +33,7 @@ object RecipeBackup {
             val item = JSONObject()
                 .put("title", recipe.title).put("description", recipe.description)
                 .put("category", recipe.category).put("servings", recipe.servings)
+                .put("isBaking", recipe.isBaking).put("bakingYield", recipe.bakingYield)
                 .putNullable("preparationMinutes", recipe.preparationMinutes)
                 .putNullable("cookingMinutes", recipe.cookingMinutes)
                 .putNullable("sourceUrl", recipe.sourceUrl).put("notes", recipe.notes)
@@ -132,7 +133,7 @@ object RecipeBackup {
         val recipes = root.optJSONArray("recipes") ?: JSONArray()
         val importedFiles = mutableListOf<File>()
         val importRecords = mutableListOf<RecipeImportRecord>()
-        val seenKeys = mutableSetOf<Pair<String, String?>>()
+        val seenKeys = mutableSetOf<Triple<String, String?, Boolean>>()
 
         try {
             for (index in 0 until recipes.length()) {
@@ -140,9 +141,10 @@ object RecipeBackup {
                 val title = item.optString("title").trim()
                 require(title.isNotBlank()) { "Ein Rezept im Backup hat keinen Namen." }
                 val sourceUrl = item.optNullableString("sourceUrl")
-                val duplicateKey = title.lowercase(java.util.Locale.ROOT) to sourceUrl
+                val isBaking = item.optBoolean("isBaking", false)
+                val duplicateKey = recipeImportKey(title, sourceUrl, isBaking)
                 if (!seenKeys.add(duplicateKey)) continue
-                if (dao.recipeExists(title, sourceUrl)) continue
+                if (dao.recipeExists(title, sourceUrl, isBaking)) continue
 
                 val imageEntry = item.optString("imageEntry")
                     .takeIf { it.isNotBlank() && it != "null" }
@@ -190,7 +192,9 @@ object RecipeBackup {
                     sugarsPerServing = item.nullableDouble("sugarsPerServing"),
                     fiberPerServing = item.nullableDouble("fiberPerServing"),
                     saltPerServing = item.nullableDouble("saltPerServing"),
-                    saturatedFatPerServing = item.nullableDouble("saturatedFatPerServing")
+                    saturatedFatPerServing = item.nullableDouble("saturatedFatPerServing"),
+                    isBaking = isBaking,
+                    bakingYield = item.optString("bakingYield", "")
                 )
                 val ingredientArray = item.optJSONArray("ingredients") ?: JSONArray()
                 val ingredients = (0 until ingredientArray.length()).map { ingredientIndex ->

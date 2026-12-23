@@ -39,8 +39,8 @@ interface RecipeDao {
     @Query("SELECT * FROM recipes WHERE id = :recipeId LIMIT 1")
     suspend fun getRecipeWithDetails(recipeId: Long): RecipeWithDetails?
 
-    @Query("SELECT EXISTS(SELECT 1 FROM recipes WHERE title = :title COLLATE NOCASE AND ((sourceUrl = :sourceUrl) OR (sourceUrl IS NULL AND :sourceUrl IS NULL)))")
-    suspend fun recipeExists(title: String, sourceUrl: String?): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM recipes WHERE title = :title COLLATE NOCASE AND isBaking = :isBaking AND ((sourceUrl = :sourceUrl) OR (sourceUrl IS NULL AND :sourceUrl IS NULL)))")
+    suspend fun recipeExists(title: String, sourceUrl: String?, isBaking: Boolean = false): Boolean
 
     @Transaction
     suspend fun importRecipeWithDetails(
@@ -48,10 +48,10 @@ interface RecipeDao {
         ingredients: List<IngredientEntity>,
         steps: List<PreparationStepEntity>
     ): Long {
-        val newId = insertRecipe(recipe.copy(id = 0))
+        val newId = insertRecipe(recipe.withoutBakingNutrition().copy(id = 0))
         if (ingredients.isNotEmpty()) {
             insertIngredients(ingredients.mapIndexed { index, item ->
-                item.copy(id = 0, recipeId = newId, position = index)
+                (if (recipe.isBaking) item.withoutNutrition() else item).copy(id = 0, recipeId = newId, position = index)
             })
         }
         if (steps.isNotEmpty()) {
@@ -65,10 +65,10 @@ interface RecipeDao {
     @Transaction
     suspend fun importRecipesWithDetails(records: List<RecipeImportRecord>): Int {
         records.forEach { record ->
-            val newId = insertRecipe(record.recipe.copy(id = 0))
+            val newId = insertRecipe(record.recipe.withoutBakingNutrition().copy(id = 0))
             if (record.ingredients.isNotEmpty()) {
                 insertIngredients(record.ingredients.mapIndexed { index, item ->
-                    item.copy(id = 0, recipeId = newId, position = index)
+                    (if (record.recipe.isBaking) item.withoutNutrition() else item).copy(id = 0, recipeId = newId, position = index)
                 })
             }
             if (record.steps.isNotEmpty()) {
@@ -108,9 +108,9 @@ interface RecipeDao {
         steps: List<PreparationStepEntity>
     ): Long {
         val recipeId = if (recipe.id == 0L) {
-            insertRecipe(recipe)
+            insertRecipe(recipe.withoutBakingNutrition())
         } else {
-            updateRecipe(recipe.copy(updatedAt = System.currentTimeMillis()))
+            updateRecipe(recipe.withoutBakingNutrition().copy(updatedAt = System.currentTimeMillis()))
             recipe.id
         }
 
@@ -119,7 +119,7 @@ interface RecipeDao {
 
         if (ingredients.isNotEmpty()) {
             insertIngredients(ingredients.mapIndexed { index, ingredient ->
-                ingredient.copy(id = 0, recipeId = recipeId, position = index)
+                (if (recipe.isBaking) ingredient.withoutNutrition() else ingredient).copy(id = 0, recipeId = recipeId, position = index)
             })
         }
         if (steps.isNotEmpty()) {

@@ -26,11 +26,12 @@ data class ImportedRecipe(
     val proteinPerServing: Double? = null,
     val fatPerServing: Double? = null,
     val saturatedFatPerServing: Double? = null,
-    val saltPerServing: Double? = null
+    val saltPerServing: Double? = null,
+    val yieldLabel: String = ""
 )
 
 object OnlineRecipeImporter {
-    suspend fun importFromUrl(rawUrl: String): ImportedRecipe = withContext(Dispatchers.IO) {
+    suspend fun importFromUrl(rawUrl: String, includeNutrition: Boolean = true): ImportedRecipe = withContext(Dispatchers.IO) {
         val parsed = URL(rawUrl.trim())
         require(parsed.protocol == "https" || parsed.protocol == "http") { "Bitte einen gültigen http- oder https-Rezeptlink eingeben." }
         require(!parsed.host.isNullOrBlank()) { "Der Rezeptlink ist ungültig." }
@@ -59,13 +60,13 @@ object OnlineRecipeImporter {
                 }
                 output.toString()
             }
-            parseRecipeJsonLd(body, finalUrl)
+            parseRecipeJsonLd(body, finalUrl, includeNutrition)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun parseRecipeJsonLd(html: String, sourceUrl: String): ImportedRecipe {
+    private fun parseRecipeJsonLd(html: String, sourceUrl: String, includeNutrition: Boolean): ImportedRecipe {
         val scripts = Regex(
             """<script[^>]*type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -74,13 +75,13 @@ object OnlineRecipeImporter {
             val raw = script.groupValues[1].trim()
             val root = runCatching { JSONObject(raw) }.getOrNull()
             if (root != null) {
-                findRecipe(root)?.let { return toImportedRecipe(it, sourceUrl, html) }
+                findRecipe(root)?.let { return toImportedRecipe(it, sourceUrl, html, includeNutrition) }
             }
             val array = runCatching { JSONArray(raw) }.getOrNull()
             if (array != null) {
                 for (index in 0 until array.length()) {
                     val value = array.optJSONObject(index) ?: continue
-                    findRecipe(value)?.let { return toImportedRecipe(it, sourceUrl, html) }
+                    findRecipe(value)?.let { return toImportedRecipe(it, sourceUrl, html, includeNutrition) }
                 }
             }
         }
@@ -104,7 +105,7 @@ object OnlineRecipeImporter {
         return null
     }
 
-    private fun toImportedRecipe(json: JSONObject, sourceUrl: String, html: String): ImportedRecipe {
+    private fun toImportedRecipe(json: JSONObject, sourceUrl: String, html: String, includeNutrition: Boolean): ImportedRecipe {
         val title = json.optString("name").trim()
         require(title.isNotBlank()) { "Die Rezeptseite enthält keinen Rezeptnamen." }
         val ingredientsJson = json.optJSONArray("recipeIngredient")
@@ -128,8 +129,13 @@ object OnlineRecipeImporter {
             is JSONArray -> yield.optString(0)
             else -> yield?.toString().orEmpty()
         }
+        val yieldLabel = when (val rawYield = json.opt("recipeYield")) {
+            is JSONArray -> (0 until rawYield.length()).map { rawYield.optString(it).trim() }
+                .filter { it.isNotBlank() && it != "null" }.distinct().joinToString(" / ")
+            else -> yieldText.trim().takeUnless { it == "null" }.orEmpty()
+        }
         val servings = Regex("""\d+""").find(yieldText)?.value?.toIntOrNull()?.coerceIn(1, 100) ?: 2
-        val nutrition = json.optJSONObject("nutrition")
+        val nutrition = if (includeNutrition) json.optJSONObject("nutrition") else null
         fun nutrient(vararg keys: String): Double? {
             if (nutrition == null) return null
             for (key in keys) {
@@ -187,7 +193,8 @@ object OnlineRecipeImporter {
             proteinPerServing = nutrient("proteinContent"),
             fatPerServing = nutrient("fatContent"),
             saturatedFatPerServing = nutrient("saturatedFatContent"),
-            saltPerServing = salt
+            saltPerServing = salt,
+            yieldLabel = yieldLabel
         )
     }
 

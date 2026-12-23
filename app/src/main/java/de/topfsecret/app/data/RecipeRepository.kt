@@ -20,9 +20,10 @@ class RecipeRepository(private val recipeDao: RecipeDao) {
     ): Long {
         val ingredients = ingredientLines.map(String::trim).filter(String::isNotEmpty).mapIndexed { index, line ->
             val match = Regex("""^(\d+(?:[.,]\d+)?\s*(?:kg|g|mg|l|ml|cl|dl|EL|TL|Esslöffel|Teelöffel|Tasse(?:n)?|Stk\.?|Stück|Prise|Pck\.?|Packung|Bund|Dose|Becher)?)(?:\s+)(.+)$""", RegexOption.IGNORE_CASE).matchEntire(line)
-            val amount = match?.groupValues?.get(1)?.trim().orEmpty()
-            val name = match?.groupValues?.get(2)?.trim() ?: line
-            val product = nutritionByIngredientName[name] ?: nutritionByIngredientName.entries.singleOrNull { (key, _) -> key.contains(name, ignoreCase = true) || name.contains(key, ignoreCase = true) }?.value
+            val bakingParts = if (recipe.isBaking) BakingIngredientLine.parse(line) else null
+            val amount = bakingParts?.amount ?: match?.groupValues?.get(1)?.trim().orEmpty()
+            val name = bakingParts?.name ?: match?.groupValues?.get(2)?.trim() ?: line
+            val product = if (recipe.isBaking) null else (nutritionByIngredientName[name] ?: nutritionByIngredientName.entries.singleOrNull { (key, _) -> key.contains(name, ignoreCase = true) || name.contains(key, ignoreCase = true) }?.value)
             IngredientEntity(
                 recipeId = recipe.id,
                 position = index,

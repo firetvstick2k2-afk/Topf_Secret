@@ -249,7 +249,7 @@ fun NearbyRecipeShareScreen(
         Spacer(Modifier.height(8.dp))
         Text("Direkt von Handy zu Handy", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(8.dp))
-        Text("Es wird nur das gerade geöffnete Rezept übertragen – einschließlich Zutaten, Zubereitung, Nährwertdaten und vorhandenem Rezeptbild. Kein Cloudkonto und kein kompletter Kochbuch-Export.")
+        Text("Es wird nur das gerade geöffnete Rezept übertragen – einschließlich Rezeptart, Zutaten, Zubereitung, gegebenenfalls Nährwertdaten und vorhandenem Rezeptbild. Kein Cloudkonto und kein kompletter Kochbuch-Export.")
         Spacer(Modifier.height(16.dp))
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp)) {

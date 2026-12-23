@@ -290,9 +290,26 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
     var editingRecipeId by rememberSaveable { mutableLongStateOf(0L) }
     var selectedCategory by rememberSaveable { mutableStateOf("") }
     var importStartUrl by rememberSaveable { mutableStateOf("") }
+    var editingBaking by rememberSaveable { mutableStateOf(false) }
+    var bakingManualSource by rememberSaveable { mutableStateOf("") }
+    var collectionFilter by rememberSaveable { mutableIntStateOf(0) } // 0=all, 1=cook, 2=bake
+    var bakingSaving by remember { mutableStateOf(false) }
+    var bakingSaveError by remember { mutableStateOf("") }
     val recipes by repository.observeRecipes().collectAsState(initial = emptyList())
     val categories = recipes.map { it.recipe.category.trim() }.filter(String::isNotBlank).distinct().sortedBy { it.lowercase() }
     val scope = rememberCoroutineScope()
+    fun startNewRecipe(baking: Boolean, online: Boolean) {
+        editingBaking = baking
+        bakingSaveError = ""
+        importStartUrl = ""
+        bakingManualSource = ""
+        if (baking) {
+            selectedCategory = ""
+            collectionFilter = 2
+        }
+        selectedRecipeId = 0L
+        editingRecipeId = if (online) -2L else -1L
+    }
 
     Scaffold(
         containerColor = Cream,
@@ -301,6 +318,7 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                 destinations.forEachIndexed { index, destination ->
                     NavigationBarItem(
                         selected = selectedTab == index,
+                        enabled = !bakingSaving,
                         onClick = {
                             selectedTab = index
                             selectedRecipeId = 0L
@@ -321,9 +339,52 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                     if (editingRecipeId == -2L) {
                         OnlineRecipeImportScreen(
                             initialUrl = importStartUrl,
-                            onCancel = { editingRecipeId = 0L; importStartUrl = "" },
+                            baking = editingBaking,
+                            saving = bakingSaving,
+                            saveError = bakingSaveError,
+                            onManualFallback = if (editingBaking) ({ url: String ->
+                                startNewRecipe(true, false)
+                                bakingManualSource = url
+                            }) else null,
+                            onCancel = { editingRecipeId = 0L; importStartUrl = ""; bakingSaveError = "" },
                             onSave = { imported ->
-                                scope.launch {
+                                if (editingBaking) {
+                                    if (!bakingSaving) {
+                                        bakingSaving = true
+                                        bakingSaveError = ""
+                                        scope.launch {
+                                            var downloadedImage: String? = null
+                                            try {
+                                                downloadedImage = imported.imageUrl?.let { downloadRecipeImage(context, it, imported.sourceUrl) }
+                                                val entity = RecipeEntity(
+                                                    title = imported.title,
+                                                    description = imported.description,
+                                                    category = imported.category.ifBlank { "Backen" },
+                                                    servings = imported.servings,
+                                                    preparationMinutes = imported.preparationMinutes,
+                                                    cookingMinutes = imported.cookingMinutes,
+                                                    sourceUrl = imported.sourceUrl,
+                                                    imageUri = downloadedImage,
+                                                    isBaking = true,
+                                                    bakingYield = imported.yieldLabel
+                                                )
+                                                val newId = repository.saveRecipe(entity, imported.ingredients, imported.steps)
+                                                editingRecipeId = 0L
+                                                importStartUrl = ""
+                                                selectedRecipeId = newId
+                                                collectionFilter = 2
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                // Cancellation may arrive after Room committed; do not remove a referenced image.
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                deleteManagedRecipeImage(context, downloadedImage)
+                                                bakingSaveError = error.localizedMessage ?: "Das Backrezept konnte nicht gespeichert werden."
+                                            } finally {
+                                                bakingSaving = false
+                                            }
+                                        }
+                                    }
+                                } else scope.launch {
                                     val entity = RecipeEntity(
                                         title = imported.title,
                                         description = imported.description,
@@ -372,7 +433,44 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                         )
                     } else if (editingRecipeId != 0L) {
                         val editing = recipes.firstOrNull { it.recipe.id == editingRecipeId }
-                        RecipeEditorScreen(
+                        if (editingRecipeId > 0L && editing == null) {
+                            Column(Modifier.fillMaxSize().padding(20.dp)) {
+                                TextButton(onClick = { editingRecipeId = 0L }) { Text("‹ Zurück") }
+                                Text("Rezept wird geladen …", color = Ink)
+                            }
+                        } else if (editing?.recipe?.isBaking == true || (editingRecipeId == -1L && editingBaking)) {
+                            BakingRecipeEditorScreen(
+                                recipe = editing,
+                                initialSource = bakingManualSource,
+                                saving = bakingSaving,
+                                saveError = bakingSaveError,
+                                onCancel = { editingRecipeId = 0L; bakingSaveError = "" },
+                                onSave = { entity, ingredients, steps ->
+                                    if (!bakingSaving) {
+                                        bakingSaving = true
+                                        bakingSaveError = ""
+                                        scope.launch {
+                                            try {
+                                                val newId = repository.saveRecipe(entity, ingredients, steps)
+                                                if (editing != null && editing.recipe.imageUri != entity.imageUri) {
+                                                    deleteManagedRecipeImage(context, editing.recipe.imageUri)
+                                                }
+                                                editingRecipeId = 0L
+                                                selectedRecipeId = newId
+                                                collectionFilter = 2
+                                                selectedCategory = ""
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                bakingSaveError = error.localizedMessage ?: "Das Backrezept konnte nicht gespeichert werden."
+                                            } finally {
+                                                bakingSaving = false
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        } else RecipeEditorScreen(
                             recipe = editing,
                             productCatalog = productCatalog,
                             blsFoodDao = blsFoodDao,
@@ -391,13 +489,22 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                     } else if (selectedRecipeId != 0L) {
                         val selected = recipes.firstOrNull { it.recipe.id == selectedRecipeId }
                         if (selected == null) {
-                            RecipeListScreen(recipes, selectedCategory, { selectedCategory = "" }, { editingRecipeId = -1L }, { selectedRecipeId = it }, { editingRecipeId = -2L })
+                            RecipeListScreen(
+                                recipes = recipes, selectedCategory = selectedCategory,
+                                collectionFilter = collectionFilter, onFilterChange = { collectionFilter = it },
+                                onClearCategory = { selectedCategory = "" },
+                                onAdd = { startNewRecipe(collectionFilter == 2, false) },
+                                onOpen = { selectedRecipeId = it },
+                                onImportOnline = { startNewRecipe(false, true) },
+                                onBakingManual = { startNewRecipe(true, false) },
+                                onBakingImport = { startNewRecipe(true, true) }
+                            )
                         } else {
                             RecipeDetailScreen(
                                 recipe = selected,
                                 onShare = { selectedTab = 7 },
                                 onBack = { selectedRecipeId = 0L },
-                                onEdit = { editingRecipeId = selected.recipe.id },
+                                onEdit = { editingBaking = selected.recipe.isBaking; bakingManualSource = ""; bakingSaveError = ""; editingRecipeId = selected.recipe.id },
                                 onFavorite = {
                                     scope.launch { repository.setFavorite(selected.recipe, !selected.recipe.isFavorite) }
                                 },
@@ -410,11 +517,21 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                             )
                         }
                     } else {
-                        RecipeListScreen(recipes, selectedCategory, { selectedCategory = "" }, { editingRecipeId = -1L }, { selectedRecipeId = it }, { editingRecipeId = -2L })
+                        RecipeListScreen(
+                                recipes = recipes, selectedCategory = selectedCategory,
+                                collectionFilter = collectionFilter, onFilterChange = { collectionFilter = it },
+                                onClearCategory = { selectedCategory = "" },
+                                onAdd = { startNewRecipe(collectionFilter == 2, false) },
+                                onOpen = { selectedRecipeId = it },
+                                onImportOnline = { startNewRecipe(false, true) },
+                                onBakingManual = { startNewRecipe(true, false) },
+                                onBakingImport = { startNewRecipe(true, true) }
+                            )
                     }
                 }
                 2 -> CategoryScreen(categories, recipes, onCategoryClick = { category ->
                     selectedCategory = category
+                    collectionFilter = 0
                     selectedTab = 1
                     selectedRecipeId = 0L
                     editingRecipeId = 0L
@@ -428,6 +545,8 @@ private fun TopfSecretApp(context: Context, repository: RecipeRepository, produc
                 )
                 4 -> RecipeDiscoveryScreen(
                     onImport = { pageUrl ->
+                        editingBaking = false
+                        collectionFilter = 0
                         importStartUrl = pageUrl
                         editingRecipeId = -2L
                         selectedTab = 1
@@ -649,7 +768,7 @@ private fun RecipeDiscoveryScreen(onImport: (String) -> Unit) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("CHEFKOCH", color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Rezepte auf Chefkoch finden", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Die Suche öffnet die offizielle Chefkoch-Seite. Wenn du ein Rezept gefunden hast, kopiere dessen Rezeptlink und importiere ihn in Topf Secret über „Online-Rezept über Link importieren“. Die Rezeptvorschau und Speicherung laufen dann wie gewohnt in Topf Secret.", color = MutedInk)
+                    Text("Die Suche öffnet die offizielle Chefkoch-Seite. Wenn du ein Rezept gefunden hast, kopiere dessen Rezeptlink und importiere ihn in Topf Secret über „Online-Rezept über Link importieren“ bzw. „Backrezept hinzufügen“. Die Rezeptvorschau und Speicherung laufen dann wie gewohnt in Topf Secret.", color = MutedInk)
                     Button(onClick = { openChefkochSearch() }, modifier = Modifier.fillMaxWidth()) {
                         Text("Chefkoch öffnen")
                     }
@@ -792,21 +911,36 @@ private fun RecipeBrowserScreen(onImport: (String) -> Unit) {
 }
 
 @Composable
-private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Unit, onSave: (ImportedRecipe) -> Unit) {
+private fun OnlineRecipeImportScreen(initialUrl: String = "", baking: Boolean = false, saving: Boolean = false, saveError: String = "", onManualFallback: ((String) -> Unit)? = null, onCancel: () -> Unit, onSave: (ImportedRecipe) -> Unit) {
     var url by rememberSaveable { mutableStateOf(initialUrl) }
     var imported by remember { mutableStateOf<ImportedRecipe?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf("") }
     var selectedImageUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var bakingIngredients by rememberSaveable { mutableStateOf("") }
+    var bakingSteps by rememberSaveable { mutableStateOf("") }
+    var bakingYield by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun setImported(value: ImportedRecipe) {
+        imported = value
+        selectedCategory = value.category.takeUnless { baking && it.equals("Importiert", true) }
+            .orEmpty().ifBlank { if (baking) "Backen" else "Importiert" }
+        selectedImageUrl = value.imageUrl
+        if (baking) {
+            bakingIngredients = value.ingredients.joinToString("\n")
+            bakingSteps = value.steps.joinToString("\n")
+            bakingYield = value.yieldLabel
+        }
+    }
+    if (baking) androidx.activity.compose.BackHandler { if (!saving) onCancel() }
     LaunchedEffect(initialUrl) {
         if (initialUrl.startsWith("themealdb://") && imported == null && !loading) {
             loading = true
             error = ""
             runCatching { RecipeDiscoveryClient.details(initialUrl.removePrefix("themealdb://")) }
-                .onSuccess { imported = it; selectedCategory = it.category.ifBlank { "Importiert" }; selectedImageUrl = it.imageUrl }
+                .onSuccess { setImported(it) }
                 .onFailure { error = it.message ?: "Das Rezept konnte nicht geladen werden." }
             loading = false
         }
@@ -815,13 +949,21 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        TextButton(onClick = onCancel) { Text("‹ Zurück zu den Rezepten", color = Copper) }
-        Text("ONLINE-REZEPT", color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-        Text(if (initialUrl.startsWith("themealdb://")) "Rezept ansehen & übernehmen" else "Rezept per Link übernehmen", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        TextButton(onClick = onCancel, enabled = !saving) { Text("‹ Zurück zu den Rezepten", color = Copper) }
+        Text(if (baking) "ONLINE-BACKREZEPT" else "ONLINE-REZEPT", color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text(if (initialUrl.startsWith("themealdb://")) "Rezept ansehen & übernehmen" else if (baking) "Backrezept per Link übernehmen" else "Rezept per Link übernehmen", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Text(if (initialUrl.startsWith("themealdb://")) "Das vollständige Rezept wird direkt aus TheMealDB geladen und automatisch ins Deutsche übersetzt. Beim ersten Mal wird dafür einmalig das Sprachmodell heruntergeladen. Prüfe Zutaten und Zubereitung und wähle vor dem Speichern deine Kategorie." else "Füge den Link einer Rezeptseite ein. Topf Secret sucht nach strukturierten Rezeptangaben (Schema.org) und zeigt dir die gefundenen Daten vor dem Speichern.", color = MutedInk)
+        if (baking) {
+            Text("Kopiere den Rezeptlink von Chefkoch oder einer anderen Rezeptseite. Zutaten, Backzeit und Zubereitung werden übernommen, Nährwerte nicht.", color = MutedInk)
+            TextButton(onClick = {
+                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://www.chefkoch.de/"))) }
+                    .onFailure { error = "Chefkoch konnte nicht geöffnet werden." }
+            }, enabled = !saving && !loading) { Text("Chefkoch öffnen", color = Copper) }
+        }
         OutlinedTextField(
             value = url,
             onValueChange = { url = it; imported = null; error = "" },
+            enabled = !loading && !saving,
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Rezept-Link") },
             placeholder = { Text("https://…") },
@@ -833,18 +975,19 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
                 error = ""
                 imported = null
                 scope.launch {
-                    runCatching { if (url.startsWith("themealdb://")) RecipeDiscoveryClient.details(url.removePrefix("themealdb://")) else OnlineRecipeImporter.importFromUrl(url) }
-                        .onSuccess { imported = it; selectedCategory = it.category.ifBlank { "Importiert" }; selectedImageUrl = it.imageUrl }
+                    runCatching { if (url.startsWith("themealdb://")) RecipeDiscoveryClient.details(url.removePrefix("themealdb://")) else OnlineRecipeImporter.importFromUrl(url, includeNutrition = !baking) }
+                        .onSuccess { setImported(it) }
                         .onFailure { error = it.message ?: "Der Rezeptlink konnte nicht gelesen werden." }
                     loading = false
                 }
             },
-            enabled = url.isNotBlank() && !loading,
+            enabled = url.isNotBlank() && !loading && !saving,
             modifier = Modifier.fillMaxWidth()
         ) { Text(if (loading) "Rezept wird geladen und übersetzt…" else if (initialUrl.startsWith("themealdb://")) "Rezept und Übersetzung laden" else "Rezeptdaten laden") }
         if (error.isNotBlank()) {
             Text(error, color = Color(0xFFB3261E))
             Text("Tipp: Manche Webseiten stellen keine maschinenlesbaren Rezeptdaten bereit. Dann kannst du das Rezept weiterhin manuell anlegen.", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            if (baking && onManualFallback != null) OutlinedButton(onClick = { onManualFallback(url) }, modifier = Modifier.fillMaxWidth(), enabled = !saving && !loading) { Text("Backrezept manuell anlegen") }
         }
         imported?.let { recipe ->
             Card(colors = CardDefaults.cardColors(containerColor = Paper), shape = RoundedCornerShape(18.dp)) {
@@ -863,7 +1006,7 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
                                     RecipePhoto(imageUrl, Modifier.fillMaxWidth().height(145.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Bild ${index + 1}", color = Ink, style = MaterialTheme.typography.bodySmall)
-                                        TextButton(onClick = { selectedImageUrl = imageUrl }) {
+                                        TextButton(onClick = { selectedImageUrl = imageUrl }, enabled = !saving) {
                                             Text(if (selectedImageUrl == imageUrl) "✓ Ausgewählt" else "Dieses Bild wählen", color = Copper)
                                         }
                                     }
@@ -878,11 +1021,19 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
                         value = selectedCategory,
                         onValueChange = { selectedCategory = it },
                         modifier = Modifier.fillMaxWidth(),
+                        enabled = !saving,
                         label = { Text("Kategorie für dieses Rezept") },
-                        placeholder = { Text("z. B. Suppen, Hauptgerichte, Desserts") },
+                        placeholder = { Text(if (baking) "z. B. Kuchen, Brot, Gebäck" else "z. B. Suppen, Hauptgerichte, Desserts") },
                         singleLine = true
                     )
-                    Text("${recipe.servings} Portionen · Vorbereitung: ${recipe.preparationMinutes?.let { "$it Min." } ?: "–"} · Kochzeit: ${recipe.cookingMinutes?.let { "$it Min." } ?: "–"}", color = Ink)
+                    if (baking) {
+                        OutlinedTextField(bakingYield, { bakingYield = it }, Modifier.fillMaxWidth(),
+                            label = { Text("Ergibt / Backform") }, placeholder = { Text("z. B. 12 Muffins oder 1 Kuchen") }, enabled = !saving)
+                        Text("Vorbereitung: ${recipe.preparationMinutes?.let { "$it Min." } ?: "–"} · Backzeit: ${recipe.cookingMinutes?.let { "$it Min." } ?: "–"}", color = Ink)
+                    } else {
+                        Text("${recipe.servings} Portionen · Vorbereitung: ${recipe.preparationMinutes?.let { "$it Min." } ?: "–"} · Kochzeit: ${recipe.cookingMinutes?.let { "$it Min." } ?: "–"}", color = Ink)
+                    }
+                    if (!baking) {
                     val importedNutritionPreview = listOfNotNull(
                         recipe.caloriesPerServing?.let { "Energie: ${it.prettyNumber()} kcal" },
                         recipe.carbohydratesPerServing?.let { "Kohlenhydrate: ${it.prettyNumber()} g" },
@@ -899,13 +1050,34 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
                     } else {
                         Text("Die Quelle stellt keine strukturierten Nährwertangaben bereit. Die Zutatenberechnung in Topf Secret kann später Werte ergänzen.", color = MutedInk, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("Zutaten (${recipe.ingredients.size})", color = Ink, fontWeight = FontWeight.Bold)
-                    recipe.ingredients.forEach { Text("• $it", color = Ink, style = MaterialTheme.typography.bodyMedium) }
-                    Text("Zubereitung (${recipe.steps.size} Schritte)", color = Ink, fontWeight = FontWeight.Bold)
-                    recipe.steps.forEachIndexed { index, step -> Text("${index + 1}. $step", color = Ink, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                    if (baking) {
+                        Text("Backzutaten prüfen", color = Ink, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(bakingIngredients, { bakingIngredients = it }, Modifier.fillMaxWidth(),
+                            minLines = 4, label = { Text("Eine Zutat mit Menge je Zeile") }, enabled = !saving)
+                        Text("Zubereitung prüfen", color = Ink, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(bakingSteps, { bakingSteps = it }, Modifier.fillMaxWidth(),
+                            minLines = 3, label = { Text("Ein Schritt je Zeile") }, enabled = !saving)
+                    } else {
+                        Text("Zutaten (${recipe.ingredients.size})", color = Ink, fontWeight = FontWeight.Bold)
+                        recipe.ingredients.forEach { Text("• $it", color = Ink, style = MaterialTheme.typography.bodyMedium) }
+                        Text("Zubereitung (${recipe.steps.size} Schritte)", color = Ink, fontWeight = FontWeight.Bold)
+                        recipe.steps.forEachIndexed { index, step -> Text("${index + 1}. $step", color = Ink, style = MaterialTheme.typography.bodyMedium) }
+                    }
                     Text("Quelle: ${recipe.sourceUrl}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
                     Text("Das ausgewählte Bild wird beim Speichern lokal abgelegt. Die Rezeptseite bleibt als Quelle hinterlegt.", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { onSave(recipe.copy(category = selectedCategory.trim().ifBlank { "Importiert" }, imageUrl = selectedImageUrl)) }, modifier = Modifier.fillMaxWidth()) { Text("In meine Rezepte übernehmen") }
+                    if (saveError.isNotBlank()) Text(saveError, color = MaterialTheme.colorScheme.error)
+                    Button(onClick = {
+                        onSave(if (baking) recipe.copy(
+                            category = selectedCategory.trim().ifBlank { "Backen" },
+                            imageUrl = selectedImageUrl,
+                            ingredients = bakingIngredients.lines().map(String::trim).filter(String::isNotBlank),
+                            steps = bakingSteps.lines().map(String::trim).filter(String::isNotBlank),
+                            yieldLabel = bakingYield.trim()
+                        ) else recipe.copy(category = selectedCategory.trim().ifBlank { "Importiert" }, imageUrl = selectedImageUrl))
+                    }, enabled = !saving && (!baking || bakingIngredients.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (saving) "Backrezept wird gespeichert…" else if (baking) "Backrezept übernehmen" else "In meine Rezepte übernehmen")
+                    }
                 }
             }
         }
@@ -913,16 +1085,26 @@ private fun OnlineRecipeImportScreen(initialUrl: String = "", onCancel: () -> Un
     }
 }
 
+private fun RecipeEntity.summaryLabel(): String = if (isBaking) {
+    listOf("Backrezept", category.takeUnless { it.equals("Backen", true) }.orEmpty(), bakingYield)
+        .filter(String::isNotBlank).joinToString(" · ")
+} else category.ifBlank { "Ohne Kategorie" } + " · " + servings + " Portionen"
+
 @Composable
 private fun RecipeListScreen(
     recipes: List<RecipeWithDetails>,
     selectedCategory: String,
+    collectionFilter: Int,
+    onFilterChange: (Int) -> Unit,
     onClearCategory: () -> Unit,
     onAdd: () -> Unit,
     onOpen: (Long) -> Unit,
-    onImportOnline: () -> Unit
+    onImportOnline: () -> Unit,
+    onBakingManual: () -> Unit,
+    onBakingImport: () -> Unit
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
+    var showBakingOptions by rememberSaveable { mutableStateOf(false) }
     val visibleRecipes = recipes.filter { item ->
         val categoryMatches = selectedCategory.isBlank() || item.recipe.category.equals(selectedCategory, ignoreCase = true)
         val query = searchText.trim()
@@ -931,7 +1113,8 @@ private fun RecipeListScreen(
             item.recipe.category.contains(query, ignoreCase = true) ||
             item.recipe.description.contains(query, ignoreCase = true) ||
             item.ingredients.any { it.name.contains(query, ignoreCase = true) }
-        categoryMatches && searchMatches
+        val kindMatches = collectionFilter == 0 || (collectionFilter == 2 && item.recipe.isBaking) || (collectionFilter == 1 && !item.recipe.isBaking)
+        categoryMatches && searchMatches && kindMatches
     }
     Scaffold(
         containerColor = Cream,
@@ -942,8 +1125,13 @@ private fun RecipeListScreen(
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp)) {
             Text("DEINE SAMMLUNG", color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Spacer(Modifier.height(6.dp))
-            Text(if (selectedCategory.isBlank()) "Alle Rezepte" else selectedCategory, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(if (selectedCategory.isNotBlank()) selectedCategory else when (collectionFilter) { 1 -> "Kochrezepte"; 2 -> "Backrezepte"; else -> "Alle Rezepte" }, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Alle", "Kochen", "Backen").forEachIndexed { index, label ->
+                    FilterChip(selected = collectionFilter == index, onClick = { onFilterChange(index) }, label = { Text(label) })
+                }
+            }
             OutlinedTextField(
                 value = searchText,
                 onValueChange = { searchText = it },
@@ -959,8 +1147,27 @@ private fun RecipeListScreen(
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = onClearCategory) { Text("Alle Kategorien anzeigen", color = Copper) }
             }
-            OutlinedButton(onClick = onImportOnline, modifier = Modifier.fillMaxWidth()) {
-                Text("🌐 Online-Rezept über Link importieren")
+            if (collectionFilter != 2) {
+                OutlinedButton(onClick = onImportOnline, modifier = Modifier.fillMaxWidth()) {
+                    Text("🌐 Online-Rezept über Link importieren")
+                }
+            }
+            OutlinedButton(onClick = { showBakingOptions = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("🍰 Backrezept hinzufügen")
+            }
+            if (showBakingOptions) {
+                AlertDialog(
+                    onDismissRequest = { showBakingOptions = false },
+                    title = { Text("Backrezept hinzufügen") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Backzutaten, Mengen und Zubereitung ohne Kalorienberechnung.", color = MutedInk)
+                            Button(onClick = { showBakingOptions = false; onBakingManual() }, modifier = Modifier.fillMaxWidth()) { Text("Manuell eingeben") }
+                            OutlinedButton(onClick = { showBakingOptions = false; onBakingImport() }, modifier = Modifier.fillMaxWidth()) { Text("Über Rezeptlink importieren") }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showBakingOptions = false }) { Text("Abbrechen") } }
+                )
             }
             Spacer(Modifier.height(12.dp))
             if (visibleRecipes.isEmpty()) {
@@ -970,6 +1177,7 @@ private fun RecipeListScreen(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             when {
+                                collectionFilter == 2 && recipes.none { it.recipe.isBaking } -> "Noch keine Backrezepte"
                                 recipes.isEmpty() -> "Der Topf ist noch leer"
                                 selectedCategory.isNotBlank() -> "Keine Rezepte in dieser Kategorie"
                                 else -> "Nichts gefunden"
@@ -978,7 +1186,8 @@ private fun RecipeListScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (recipes.isEmpty()) "Legt euer erstes Lieblingsrezept an. Über das Plus geht's los!"
+                            if (collectionFilter == 2 && recipes.none { it.recipe.isBaking }) "Füge dein erstes Backrezept manuell oder per Link hinzu."
+                            else if (recipes.isEmpty()) "Legt euer erstes Lieblingsrezept an. Über das Plus geht's los!"
                             else "Ändert euren Suchbegriff oder wählt eine andere Kategorie.",
                             color = MutedInk, textAlign = TextAlign.Center
                         )
@@ -990,12 +1199,12 @@ private fun RecipeListScreen(
                         if (!item.recipe.imageUri.isNullOrBlank()) {
                             RecipePhoto(item.recipe.imageUri, Modifier.size(58.dp))
                         } else {
-                            Text(if (item.recipe.isFavorite) "❤️" else "🍽️", fontSize = 27.sp)
+                            Text(if (item.recipe.isFavorite) "❤️" else if (item.recipe.isBaking) "🍰" else "🍽️", fontSize = 27.sp)
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.recipe.title, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                            Text(item.recipe.category + " · " + item.recipe.servings + " Portionen", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                            Text(item.recipe.summaryLabel(), color = MutedInk, style = MaterialTheme.typography.bodySmall)
                         }
                         Text("›", color = Copper, fontSize = 28.sp)
                     }
@@ -1079,13 +1288,164 @@ private fun FavoriteScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.recipe.title, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text(item.recipe.category.ifBlank { "Ohne Kategorie" } + " · " + item.recipe.servings + " Portionen", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                        Text(item.recipe.summaryLabel(), color = MutedInk, style = MaterialTheme.typography.bodySmall)
                     }
                     Text("›", color = Copper, fontSize = 28.sp)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun BakingRecipeEditorScreen(
+    recipe: RecipeWithDetails?,
+    initialSource: String = "",
+    saving: Boolean,
+    saveError: String,
+    onCancel: () -> Unit,
+    onSave: (RecipeEntity, List<String>, List<String>) -> Unit
+) {
+    val original = recipe?.recipe
+    var title by rememberSaveable(original?.id) { mutableStateOf(original?.title.orEmpty()) }
+    var category by rememberSaveable(original?.id) { mutableStateOf(original?.category?.ifBlank { "Backen" } ?: "Backen") }
+    var yieldLabel by rememberSaveable(original?.id) { mutableStateOf(original?.bakingYield.orEmpty()) }
+    var prepMinutes by rememberSaveable(original?.id) { mutableStateOf(original?.preparationMinutes?.toString().orEmpty()) }
+    var bakeMinutes by rememberSaveable(original?.id) { mutableStateOf(original?.cookingMinutes?.toString().orEmpty()) }
+    var description by rememberSaveable(original?.id) { mutableStateOf(original?.description.orEmpty()) }
+    var ingredients by rememberSaveable(original?.id) {
+        mutableStateOf(recipe?.ingredients?.sortedBy { it.position }?.joinToString("\n") {
+            listOf(it.amount, it.name).filter(String::isNotBlank).joinToString(" ")
+        }.orEmpty())
+    }
+    var steps by rememberSaveable(original?.id) {
+        mutableStateOf(recipe?.steps?.sortedBy { it.position }?.joinToString("\n") { it.instruction }.orEmpty())
+    }
+    var notes by rememberSaveable(original?.id) { mutableStateOf(original?.notes.orEmpty()) }
+    var sourceUrl by rememberSaveable(original?.id) { mutableStateOf(original?.sourceUrl ?: initialSource) }
+    var imageUri by rememberSaveable(original?.id) { mutableStateOf(original?.imageUri.orEmpty()) }
+    var pendingCameraPath by rememberSaveable(original?.id) { mutableStateOf("") }
+    var imageError by rememberSaveable(original?.id) { mutableStateOf(false) }
+    var imageLoading by remember { mutableStateOf(false) }
+    var showOnlineImageSearch by rememberSaveable(original?.id) { mutableStateOf(false) }
+    var formError by rememberSaveable(original?.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val enabled = !saving && !imageLoading
+
+    fun replaceImage(value: String) {
+        if (imageUri != original?.imageUri && imageUri != value) deleteManagedRecipeImage(context, imageUri)
+        imageUri = value
+        imageError = false
+    }
+    fun cancel() {
+        if (imageUri != original?.imageUri) deleteManagedRecipeImage(context, imageUri)
+        pendingCameraPath.takeIf(String::isNotBlank)?.let { File(it).delete() }
+        onCancel()
+    }
+    androidx.activity.compose.BackHandler(enabled = !showOnlineImageSearch) { if (enabled) cancel() }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { selected ->
+            scope.launch {
+                imageLoading = true
+                try {
+                    val imported = importRecipeImage(context, selected)
+                    if (imported != null) replaceImage(imported) else imageError = true
+                } finally {
+                    imageLoading = false
+                }
+            }
+        }
+    }
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success && pendingCameraPath.isNotBlank()) replaceImage(Uri.fromFile(File(pendingCameraPath)).toString())
+        else pendingCameraPath.takeIf(String::isNotBlank)?.let { File(it).delete() }
+        pendingCameraPath = ""
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = { cancel() }, enabled = enabled) { Text("‹ Zurück zu den Rezepten", color = Copper) }
+        Text("BACKREZEPT", color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text(if (original == null) "Was backen wir heute?" else "Backrezept bearbeiten", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        OutlinedTextField(title, { title = it; formError = false }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Backrezeptname *") }, singleLine = true)
+        OutlinedTextField(category, { category = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Kategorie") }, placeholder = { Text("Kuchen, Brot, Gebäck …") }, singleLine = true)
+        OutlinedTextField(yieldLabel, { yieldLabel = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Ergibt / Backform") }, placeholder = { Text("z. B. 12 Muffins, 1 Blech, 26 cm Form") })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(prepMinutes, { prepMinutes = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), enabled = enabled,
+                label = { Text("Vorbereitung (Min.)") }, singleLine = true)
+            OutlinedTextField(bakeMinutes, { bakeMinutes = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), enabled = enabled,
+                label = { Text("Backzeit (Min.)") }, singleLine = true)
+        }
+        OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Kurze Beschreibung") }, minLines = 2)
+        Text("Rezeptbild", color = Ink, fontWeight = FontWeight.Bold)
+        if (imageUri.isNotBlank()) RecipePhoto(imageUri, Modifier.fillMaxWidth().height(190.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { imagePicker.launch(arrayOf("image/*")) }, enabled = enabled) { Text("Galerie") }
+            OutlinedButton(onClick = {
+                runCatching {
+                    val dir = File(context.filesDir, "recipe_images").apply { mkdirs() }
+                    val photo = File(dir, "camera-${UUID.randomUUID()}.jpg")
+                    pendingCameraPath = photo.absolutePath
+                    cameraCapture.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo))
+                }.onFailure {
+                    pendingCameraPath.takeIf(String::isNotBlank)?.let { File(it).delete() }
+                    pendingCameraPath = ""; imageError = true
+                }
+            }, enabled = enabled) { Text("Kamera") }
+            OutlinedButton(onClick = { showOnlineImageSearch = true }, enabled = enabled) { Text("Online suchen") }
+        }
+        if (imageUri.isNotBlank()) TextButton(onClick = { replaceImage("") }, enabled = enabled) { Text("Rezeptbild entfernen", color = MaterialTheme.colorScheme.error) }
+        if (imageLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (imageError) Text("Das Bild konnte nicht übernommen werden.", color = MaterialTheme.colorScheme.error)
+        Text("Backzutaten *", color = Ink, fontWeight = FontWeight.Bold)
+        Text("Eine Zutat mit Menge je Zeile, genau wie im Backrezept. Auch Brüche und Mengenbereiche bleiben erhalten.", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(ingredients, { ingredients = it; formError = false }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Zutaten und Mengen") }, placeholder = { Text("250 g Mehl\n100 g Zucker\n½ Pck. Backpulver\n2 Eier") }, minLines = 5)
+        Text("Zubereitung", color = Ink, fontWeight = FontWeight.Bold)
+        OutlinedTextField(steps, { steps = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Ein Schritt je Zeile") }, placeholder = { Text("Ofen auf 180 °C vorheizen …") }, minLines = 5)
+        OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Notizen / Backtipps") }, minLines = 2)
+        OutlinedTextField(sourceUrl, { sourceUrl = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Rezeptquelle (optional)") }, singleLine = true)
+        if (formError) Text("Bitte Rezeptname und mindestens eine Backzutat eintragen.", color = MaterialTheme.colorScheme.error)
+        if (saveError.isNotBlank()) Text(saveError, color = MaterialTheme.colorScheme.error)
+        Button(onClick = {
+            val ingredientLines = ingredients.lines().map(String::trim).filter(String::isNotBlank)
+            if (title.isBlank() || ingredientLines.isEmpty()) {
+                formError = true
+            } else {
+                val entity = (original ?: RecipeEntity(title = title.trim(), servings = 1, isBaking = true)).copy(
+                    title = title.trim(),
+                    category = category.trim().ifBlank { "Backen" },
+                    bakingYield = yieldLabel.trim(),
+                    preparationMinutes = prepMinutes.toIntOrNull(),
+                    cookingMinutes = bakeMinutes.toIntOrNull(),
+                    description = description.trim(),
+                    imageUri = imageUri.ifBlank { null },
+                    sourceUrl = sourceUrl.trim().ifBlank { null },
+                    notes = notes.trim(),
+                    isBaking = true
+                )
+                onSave(entity, ingredientLines, steps.lines().map(String::trim).filter(String::isNotBlank))
+            }
+        }, modifier = Modifier.fillMaxWidth(), enabled = enabled) {
+            Text(if (saving) "Backrezept wird gespeichert…" else "Backrezept speichern")
+        }
+        TextButton(onClick = { cancel() }, enabled = enabled) { Text("Abbrechen", color = Copper) }
+    }
+
+    if (showOnlineImageSearch) OnlineDishImageSearch(
+        initialQuery = title.ifBlank { original?.title.orEmpty() },
+        onDismiss = { showOnlineImageSearch = false },
+        onImageSelected = { uri -> replaceImage(uri); showOnlineImageSearch = false }
+    )
 }
 
 @Composable
@@ -1624,7 +1984,9 @@ private fun RecipeEditorScreen(recipe: RecipeWithDetails?, productCatalog: Local
 private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, onBack: () -> Unit, onEdit: () -> Unit, onFavorite: () -> Unit, onDelete: () -> Unit) {
     var confirmDelete by rememberSaveable(recipe.recipe.id) { mutableStateOf(false) }
     var showNutritionDetails by rememberSaveable(recipe.recipe.id) { mutableStateOf(false) }
-    val savedNutrition = remember(recipe.ingredients, recipe.recipe.servings) {
+    val baking = recipe.recipe.isBaking
+    val savedNutrition = remember(recipe.ingredients, recipe.recipe.servings, baking) {
+        if (baking) return@remember null
         val calculated = mutableListOf<NutritionPer100.Totals>()
         var uncalculated = 0
         recipe.ingredients.forEach { ingredient ->
@@ -1655,7 +2017,7 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, o
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         TextButton(onClick = onBack) { Text("‹ Zurück zu den Rezepten", color = Copper) }
         Spacer(Modifier.height(8.dp))
-        Text(recipe.recipe.category.uppercase().ifBlank { "EUER REZEPT" }, color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text(if (baking) listOf("BACKREZEPT", recipe.recipe.category.uppercase()).filter(String::isNotBlank).distinct().joinToString(" · ") else recipe.recipe.category.uppercase().ifBlank { "EUER REZEPT" }, color = Copper, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Spacer(Modifier.height(6.dp))
         Text(recipe.recipe.title, color = Ink, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
         if (!recipe.recipe.imageUri.isNullOrBlank()) {
@@ -1663,10 +2025,12 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, o
             RecipePhoto(recipe.recipe.imageUri, Modifier.fillMaxWidth().height(230.dp))
         }
         Spacer(Modifier.height(8.dp))
-        Text(recipe.recipe.servings.toString() + " Portionen", color = MutedInk)
+        if (baking) {
+            if (recipe.recipe.bakingYield.isNotBlank()) Text("Ergibt: " + recipe.recipe.bakingYield, color = MutedInk)
+        } else Text(recipe.recipe.servings.toString() + " Portionen", color = MutedInk)
         val timeLabels = listOfNotNull(
             recipe.recipe.preparationMinutes?.let { "Vorbereitung: " + it + " Min." },
-            recipe.recipe.cookingMinutes?.let { "Kochzeit: " + it + " Min." }
+            recipe.recipe.cookingMinutes?.let { (if (baking) "Backzeit: " else "Kochzeit: ") + it + " Min." }
         )
         if (timeLabels.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -1677,14 +2041,14 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, o
             Text(recipe.recipe.description, color = Ink, style = MaterialTheme.typography.bodyLarge)
         }
         Spacer(Modifier.height(22.dp))
-        Text("Zutaten", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(if (baking) "Backzutaten" else "Zutaten", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         if (recipe.ingredients.isEmpty()) Text("Noch keine Zutaten eingetragen.", color = MutedInk)
         else recipe.ingredients.sortedBy { it.position }.forEach {
             val line = listOf(it.amount, it.name).filter(String::isNotBlank).joinToString(" ")
             Column(Modifier.padding(vertical = 3.dp)) {
                 Text("• " + line, color = Ink)
-                if (!it.barcode.isNullOrBlank()) {
+                if (!baking && !it.barcode.isNullOrBlank()) {
                     Text((if (it.barcode.startsWith("BLS:")) "BLS-Code: " + it.barcode.removePrefix("BLS:") + " · Quelle: BLS 4.0" else "Barcode: " + it.barcode + " · Nährwertquelle: Open Food Facts"), color = MutedInk, style = MaterialTheme.typography.labelSmall)
                 }
             }
@@ -1694,6 +2058,7 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, o
         Spacer(Modifier.height(8.dp))
         if (recipe.steps.isEmpty()) Text("Noch keine Zubereitungsschritte eingetragen.", color = MutedInk)
         else recipe.steps.sortedBy { it.position }.forEachIndexed { index, step -> Text((index + 1).toString() + ". " + step.instruction, color = Ink, modifier = Modifier.padding(vertical = 5.dp)) }
+        if (savedNutrition != null) {
         Spacer(Modifier.height(16.dp))
         TextButton(onClick = { showNutritionDetails = !showNutritionDetails }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showNutritionDetails) "Nährwerte ausblenden  ⌃" else "Nährwerte anzeigen  ⌄", color = Copper)
@@ -1766,6 +2131,18 @@ private fun RecipeDetailScreen(recipe: RecipeWithDetails, onShare: () -> Unit, o
                 }
             }
     
+        }
+        }
+        if (baking) {
+            if (recipe.recipe.notes.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Notizen / Backtipps", color = Ink, fontWeight = FontWeight.Bold)
+                Text(recipe.recipe.notes, color = Ink)
+            }
+            recipe.recipe.sourceUrl?.takeIf(String::isNotBlank)?.let { source ->
+                Spacer(Modifier.height(12.dp))
+                Text("Quelle: $source", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            }
         }
         Spacer(Modifier.height(18.dp))
         OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) { Text("Rezept mit einem Handy in der Nähe teilen") }

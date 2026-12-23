@@ -385,3 +385,9 @@ Ein einfaches, zuverlässiges Android-Kochbuch für zwei Personen. Rezepte und B
 - ZIP-Format und Room-Schema v7 bleiben unverändert.
 - DAO-Commit 233647e5d6d6d091340e29855c5a3d95855b2e85; Importer-Commits ecae999222229ada6495a31bbc850e07261c2a02 und ffa99eb5bd1b8071ad75964cd325508777e548af. Doku-Commit Handoff eef3fdbe04ab7c31fe1f92e57daeb1bcf142551b.
 - CI-Build und Gerätetest stehen noch aus; erst nach erfolgreicher Wiederherstellung ist der Ablauf als praktisch verifiziert einzustufen.
+
+
+## Backrezepte (23.12.2026)
+- [x] Eigenständige Backrezept-Erstellung/Linkimport und Rezeptartenfilter ohne Nährwertberechnung.
+- [x] Versionierte additive lokale Migration, Ertragstext, Mengenparser, Backup-/Nearby-Typkompatibilität, Versionsstand 1.0.27.
+- [ ] Automatisches CI-Ergebnis und beide signierten Appvarianten prüfen; Gerätetests/Altdatenmigration und Backrezept-Sharing durch Andre.
