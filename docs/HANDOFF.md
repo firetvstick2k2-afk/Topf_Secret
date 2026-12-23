@@ -560,3 +560,9 @@ Die Versionsstände der Gradle-/Android-Plugins und Bibliotheken müssen beim er
 
 ### Geänderte Bereiche
 `MainActivity.kt` (eigenständiger Backeditor, Vorschau/Filter/Detail/Routing), `OnlineRecipeImporter.kt` (optionale Nährwertauswertung, Ertragstext), `RecipeRepository.kt`, `BakingIngredientLine.kt`, `RecipeEntities.kt`, `TopfSecretDatabase.kt`, `RecipeDao.kt`, `RecipeBackup.kt`, Nearby-Beschreibung, `BakingRecipeTest.kt`, `app/build.gradle.kts` und diese Doku. Alle Änderungen nur `development`. Keine Übernahme privater Rezeptdaten, keine Änderung an `main` oder Lizenz-/Signaturschlüsseln.
+
+## 2026-12-23 – Rezeptimport: kompakte Bildauswahl (1.0.28)
+- [x] Nutzer bestätigt, dass Backrezepte in 1.0.27 / Build #81 am Gerät funktionieren.
+- [x] Bildkandidaten bei Koch- und Backrezepten bereits im gemeinsamen OnlineRecipeImporter auf maximal drei unterschiedliche HTTP(S)-URLs begrenzt (vorher bis zu 24). Reihenfolge unverändert: strukturierte Rezeptbilder, Metadaten, dann übrige HTML-Bilder. Erstes Bild bleibt vorausgewählt, manuelle Wahl weiterhin möglich. Keine zusätzlichen Bilddownloads für weitere Kandidaten.
+- [x] Versionsnummer 1.0.28 / Code 28. Keine Änderungen an Datenbank, Nährwerten, Lizenzierung, Signing oder bestehender manueller Bildwahl.
+- [ ] Automatischen CI-Build sowie Import mit 0, 1, 3 und mehr als 3 Kandidaten am Gerät prüfen; Koch- und Backrezepte, erstes Bild vorausgewählt. Keine manuellen CI-Runs.

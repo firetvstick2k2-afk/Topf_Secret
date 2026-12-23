@@ -31,6 +31,8 @@ data class ImportedRecipe(
 )
 
 object OnlineRecipeImporter {
+    private const val MAX_IMPORT_IMAGES = 3
+
     suspend fun importFromUrl(rawUrl: String, includeNutrition: Boolean = true): ImportedRecipe = withContext(Dispatchers.IO) {
         val parsed = URL(rawUrl.trim())
         require(parsed.protocol == "https" || parsed.protocol == "http") { "Bitte einen gültigen http- oder https-Rezeptlink eingeben." }
@@ -148,6 +150,7 @@ object OnlineRecipeImporter {
         val calories = nutrient("calories")
         val imageCandidates = linkedSetOf<String>()
         fun addImage(raw: String?) {
+            if (imageCandidates.size >= MAX_IMPORT_IMAGES) return
             val value = raw?.trim()?.trim('"', '\'')?.takeIf { it.isNotBlank() } ?: return
             val absolute = runCatching { URL(URL(sourceUrl), value).toString() }.getOrNull() ?: return
             if ((absolute.startsWith("https://", true) || absolute.startsWith("http://", true)) &&
@@ -170,7 +173,7 @@ object OnlineRecipeImporter {
             .findAll(html).forEach { addImage(it.groupValues[1]) }
         Regex("""<img[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
             .findAll(html).forEach { addImage(it.groupValues[1]) }
-        val imageUrls = imageCandidates.take(24)
+        val imageUrls = imageCandidates.take(MAX_IMPORT_IMAGES)
         val imageUrl = imageUrls.firstOrNull()
         val sodium = nutrient("sodiumContent")
         val salt = nutrient("saltContent") ?: sodium?.let { it * 2.5 }

@@ -391,3 +391,7 @@ Ein einfaches, zuverlässiges Android-Kochbuch für zwei Personen. Rezepte und B
 - [x] Eigenständige Backrezept-Erstellung/Linkimport und Rezeptartenfilter ohne Nährwertberechnung.
 - [x] Versionierte additive lokale Migration, Ertragstext, Mengenparser, Backup-/Nearby-Typkompatibilität, Versionsstand 1.0.27.
 - [ ] Automatisches CI-Ergebnis und beide signierten Appvarianten prüfen; Gerätetests/Altdatenmigration und Backrezept-Sharing durch Andre.
+
+### Rezeptimport – Bildauswahl (2026-12-23)
+- [x] Maximal drei verschiedene Bildkandidaten für Koch- und Backrezepte; vorhandene Priorisierung und vorausgewähltes erstes Bild beibehalten.
+- [ ] Gerätetest der kompakten Auswahl in 1.0.28; Backrezept-Import 1.0.27 bereits vom Nutzer erfolgreich getestet.
